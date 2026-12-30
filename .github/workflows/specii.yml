@@ -1,0 +1,35 @@
+name: GT4 SpecII OpenGL ES
+on: workflow_dispatch
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: sxdot/GT4-SpecII-Revisited
+          ref: v1.2.0-rc1
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: 21
+
+      - name: Pasang NDK dan CMake
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null || test -d "$ANDROID_HOME/ndk/27.0.12077973"
+
+      - name: Aktifkan OpenGL ES
+        run: |
+          sed -i "s/'-DGT4R_BUILD_TOOLS=OFF',/'-DGT3R_GLES=ON', '-DGT4R_BUILD_TOOLS=OFF',/" android/app/build.gradle
+          grep -q "GT3R_GLES=ON" android/app/build.gradle
+
+      - name: Bangun APK
+        run: |
+          sh android/fetch-sdl.sh
+          cd android && ./gradlew assembleDebug -Pabis=arm64-v8a
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: specii-opengles
+          path: android/app/build/outputs/apk/debug/*.apk
