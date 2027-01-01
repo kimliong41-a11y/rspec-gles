@@ -1,0 +1,112 @@
+name: GT4 R-Spec Low End
+on: workflow_dispatch
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: sxdot/GT4-SpecII-Revisited
+          ref: v1.2.0-rc1
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: 21
+
+      - name: Pasang NDK dan CMake
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.0.12077973" "cmake;3.22.1" > /dev/null || test -d "$ANDROID_HOME/ndk/27.0.12077973"
+
+      - name: Atur Android
+        run: |
+          G=android/app/build.gradle
+          F="-O3 -DNDEBUG -mcpu=cortex-a53"
+          sed -i "s/'-DGT4R_BUILD_TOOLS=OFF',/'-DGT3R_GLES=ON', '-DGT4R_BUILD_TOOLS=OFF',/" $G
+          sed -i "s/applicationIdSuffix '.debug'/applicationIdSuffix '.lowend'/" $G
+          sed -i "s/'-DCMAKE_BUILD_TYPE=RelWithDebInfo'/'-DCMAKE_BUILD_TYPE=RelWithDebInfo', '-DCMAKE_C_FLAGS_RELWITHDEBINFO=$F', '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=$F'/" $G
+          sed -i "s/GT4 R-Spec Debug/R-Spec Low End/" android/app/src/debug/res/values/strings.xml
+          grep -q GT3R_GLES=ON $G
+          grep -q "'.lowend'" $G
+          grep -q cortex-a53 $G
+
+      - name: Tambah fitur low end
+        run: |
+          cat > fx.py <<'PY'
+          def edit(p, old, new):
+              s = open(p).read()
+              assert s.count(old) == 1, (p, old, s.count(old))
+              open(p, 'w').write(s.replace(old, new))
+          H='src/gt4r/settings/video.h'; C='src/gt4r/settings/video.cpp'; S='src/gt4r/app/screen_settings.cpp'; R='src/gt4r/app/race_world.cpp'
+          edit(H,'sharp_menu_models = true, texture_packs = true,','sharp_menu_models = true, race_effects = true, race_billboards = true, texture_packs = true,')
+          edit(C,'    v.sharp_menu_models = ','    v.race_effects = c.get(kSection, "race_effects").value_or("on") != "off";\n    v.race_billboards = c.get(kSection, "race_billboards").value_or("on") != "off";\n    v.sharp_menu_models = ')
+          edit(C,'    if (sharp_menu_models != was.sharp_menu_models) ','    if (race_effects != was.race_effects) c.set(kSection, "race_effects", race_effects ? "on" : "off");\n    if (race_billboards != was.race_billboards) c.set(kSection, "race_billboards", race_billboards ? "on" : "off");\n    if (sharp_menu_models != was.sharp_menu_models) ')
+          edit(S,'        rows_.choice("Tire smoke quality",','        rows_.choice("Race effects (next race)", {"Off", "On"}, v.race_effects, [set](size_t i) { set([&](auto& n) { n.race_effects = i == 1; }); });\n        rows_.choice("Trees and crowd cut-outs", {"Off", "On"}, v.race_billboards, [set](size_t i) { set([&](auto& n) { n.race_billboards = i == 1; }); });\n        rows_.choice("Tire smoke quality",')
+          edit(R,'    if (setup.smoke) {\n','    if (setup.smoke && app.video().race_effects) {\n')
+          edit(R,'m.weather_level = gt3r::render::weather_effects_level(app.video().weather_effects, gt3r::platform::is_mobile());','m.weather_level = app.video().race_effects ? gt3r::render::weather_effects_level(app.video().weather_effects, gt3r::platform::is_mobile()) : gt3r::render::WeatherEffects::Off;')
+          edit(R,'if (m.billboards.count() && (','if (app_.video().race_billboards && m.billboards.count() && (')
+          edit(R,'s.wet = m.wet.active() && (','s.wet = app_.video().race_effects && m.wet.active() && (')
+          edit(R,'    m.sun.add(m.overlay,','    if (app_.video().race_effects) m.sun.add(m.overlay,')
+          edit(R,'    m.lamps.add(m.overlay,','    if (app_.video().race_effects) m.lamps.add(m.overlay,')
+          # Car shadows, car reflections, rear-view mirror
+          A='src/gt4r/app/screen_race.cpp'
+          edit(H,'race_effects = true, race_billboards = true,','race_effects = true, race_billboards = true, race_shadows = true, race_env = true, race_mirror = true,')
+          for k in ('race_shadows','race_env','race_mirror'):
+              edit(C,'    v.sharp_menu_models = ','    v.%s = c.get(kSection, "%s").value_or("on") != "off";\n    v.sharp_menu_models = ' % (k,k))
+              edit(C,'    if (sharp_menu_models != was.sharp_menu_models) ','    if (%s != was.%s) c.set(kSection, "%s", %s ? "on" : "off");\n    if (sharp_menu_models != was.sharp_menu_models) ' % (k,k,k,k))
+          for label,k in (('Car shadows','race_shadows'),('Car reflections','race_env'),('Rear-view mirror','race_mirror')):
+              edit(S,'        rows_.choice("Tire smoke quality",','        rows_.choice("%s", {"Off", "On"}, v.%s, [set](size_t i) { set([&](auto& n) { n.%s = i == 1; }); });\n        rows_.choice("Tire smoke quality",' % (label,k,k))
+          r=open(R).read(); r=r.replace("        car_visuals_[i]->add_shadow_items(","        if (app_.video().race_shadows) car_visuals_[i]->add_shadow_items("); open(R,'w').write(r)
+          edit(R,'car_visuals_[0]->add_shadow_items(m.items, *ghost_state_','if (app_.video().race_shadows) car_visuals_[0]->add_shadow_items(m.items, *ghost_state_')
+          edit(R,'    if (lens_ && lens_->keep_env && v.env_ready) {','    if (!app_.video().race_env) {\n    } else if (lens_ && lens_->keep_env && v.env_ready) {')
+          edit(A,'if (mirror && !world_->pit_camera(','if (mirror && (!app_ || app_->video().race_mirror) && !world_->pit_camera(')
+          # Low-end build: everything above starts Off
+          for k in ('race_effects','race_billboards','race_shadows','race_env','race_mirror'):
+              edit(C,'"%s").value_or("on")' % k,'"%s").value_or("off")' % k)
+              edit(H,'%s = true,' % k,'%s = false,' % k)
+          # Low-end defaults (a setting the player changed himself still wins)
+          edit(C,'    v.frame_rate_target = gt3r::render::frame_rate_target_setting(c, false);\n','    v.frame_rate_target = gt3r::render::frame_rate_target_setting(c, false);\n    if (!c.get(kSection, "frame_rate_target")) v.frame_rate_target = gt3r::render::FrameRateTarget::Fps30;\n')
+          edit(H,'std::optional<int> msaa;','std::optional<int> msaa = 1;')
+          edit(H,'int anisotropy = 4;','int anisotropy = 1;')
+          edit(C,'"render_scale").value_or("auto")','"render_scale").value_or("0.5")')
+          edit(H,'vsync = true, show_fps = false;','vsync = true, show_fps = true;')
+          # Fog on/off, short view distance, lowest car detail
+          edit(H,'race_mirror = false,','race_mirror = false, race_fog = true, race_short_view = true,')
+          for k in ('race_fog','race_short_view'):
+              edit(C,'    v.sharp_menu_models = ','    v.%s = c.get(kSection, "%s").value_or("on") != "off";\n    v.sharp_menu_models = ' % (k,k))
+              edit(C,'    if (sharp_menu_models != was.sharp_menu_models) ','    if (%s != was.%s) c.set(kSection, "%s", %s ? "on" : "off");\n    if (sharp_menu_models != was.sharp_menu_models) ' % (k,k,k,k))
+          for label,k in (('Fog','race_fog'),('Short view distance','race_short_view')):
+              edit(S,'        rows_.choice("Tire smoke quality",','        rows_.choice("%s", {"Off", "On"}, v.%s, [set](size_t i) { set([&](auto& n) { n.%s = i == 1; }); });\n        rows_.choice("Tire smoke quality",' % (label,k,k))
+          edit(R,'    o = draw_options(*course_, far, !app_.db()->prologue());\n','    o = draw_options(*course_, far, !app_.db()->prologue());\n    if (!app_.video().race_fog) o.fog = false;\n    if (app_.video().race_short_view && !photo && (o.far_clip <= 0 || o.far_clip > 600.0f)) o.far_clip = 600.0f;\n')
+          edit(C,'        v.car_detail = gt3r::render::parse_car_detail(*t);\n','        v.car_detail = gt3r::render::parse_car_detail(*t);\n    else\n        v.car_detail = gt3r::render::CarDetail::Original;\n')
+          # 30% and 40% 3D resolution (the shared engine stops at 50% by itself)
+          edit(C,'kSteps[] = {0.5f,','kSteps[] = {0.3f, 0.4f, 0.5f,')
+          edit(C,'"render_scale").value_or("0.5")','"render_scale").value_or("0.4")')
+          edit(H,'dynamic_resolution = gt3r::platform::is_mobile(),','dynamic_resolution = false,')
+          E='engine/gt3r/src/'
+          edit(E+'platform/render_scale.cpp','std::clamp(v, 0.5f, kMaxRenderScale)','std::clamp(v, 0.3f, kMaxRenderScale)')
+          edit(E+'platform/render_scale.h','kMinRenderScale = 0.35f;','kMinRenderScale = 0.3f;')
+          edit(E+'render/view3d.cpp','ctx_.render_ceiling()), 0.5f, limit)','ctx_.render_ceiling()), 0.3f, limit)')
+          PY
+          python3 fx.py
+
+      - name: Bangun APK
+        run: |
+          sh android/fetch-sdl.sh
+          cd android && ./gradlew assembleDebug -Pabis=arm64-v8a
+
+      - name: Tanda tangani dengan kunci tetap
+        env:
+          KUNCI: ${{ secrets.KUNCI_APK }}
+        run: |
+          test -n "$KUNCI"
+          echo "$KUNCI" | base64 -d > /tmp/kunci.p12
+          S=$(ls $ANDROID_HOME/build-tools/*/apksigner | sort -V | tail -1)
+          $S sign --ks /tmp/kunci.p12 --ks-pass pass:android --ks-key-alias androiddebugkey android/app/build/outputs/apk/debug/*.apk
+          $S verify --print-certs android/app/build/outputs/apk/debug/*.apk | grep -i d1eabb3f
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rspec-lowend
+          path: android/app/build/outputs/apk/debug/*.apk
